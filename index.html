@@ -55,14 +55,10 @@ header{display:flex;justify-content:space-between;align-items:center;padding:12p
 #send{background:var(--me);padding:0 16px;border-radius:10px;font-weight:600}
 #send[disabled]{opacity:.45}
 
-#actions{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;padding:6px 14px 12px;
+#actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px;padding:6px 14px 12px;
   border-top:1px solid var(--line);background:var(--panel)}
 #actions button{padding:12px 2px;border-radius:8px;background:var(--bg);border:1px solid var(--line);
   font-size:14px;font-weight:600}
-#actions button[data-s="POLICE"]{border-color:#5b8bd0}
-#actions button[data-s="AMBULANCE"]{border-color:#d36b6b}
-#actions button[data-s="RESCUE"]{border-color:#d39b4a}
-#actions button[data-s="DROP"]{color:var(--dim)}
 #actions button[disabled]{opacity:.4}
 
 /* итог */
@@ -78,7 +74,7 @@ header{display:flex;justify-content:space-between;align-items:center;padding:12p
 
 <section id="start" class="screen on">
   <h1>Ночной диспетчер</h1>
-  <p>Звонок поступает в 03:12. Расспроси человека, проверь справки и отправь нужную службу до конца времени.</p>
+  <p>Три сцены, два героя. Прими вызов в патрульной машине, передай службе точные данные и приезжай на место.</p>
   <button class="big" id="go">Начать смену</button>
 </section>
 
@@ -93,27 +89,21 @@ header{display:flex;justify-content:space-between;align-items:center;padding:12p
     <input id="inp" maxlength="200" placeholder="Что спросить?" autocomplete="off">
     <button id="send">Спросить</button>
   </div>
-  <div id="actions">
-    <button data-s="POLICE">Полиция</button>
-    <button data-s="AMBULANCE">Скорая</button>
-    <button data-s="RESCUE">МЧС</button>
-    <button data-s="DROP">Сброс</button>
-  </div>
+  <div id="actions"></div>
 </section>
 
 <section id="result" class="screen">
   <div id="verdict"></div>
   <div id="news"></div>
   <div id="truth"></div>
-  <button class="big" id="again">Следующий вызов</button>
+  <button class="big" id="again">Сыграть снова</button>
 </section>
 
 <script>
-const CASE = "call_001";           // в MVP один сценарий
-const CALL_SECONDS = 240;
+const CASE = "call_001";
 const LABELS = {address_owner:"Владелец адреса", recent_incidents:"Сводка происшествий"};
 const $ = id => document.getElementById(id);
-let token = localStorage.getItem("token"), left = 0, tick = null, secs = 0, busy = false, over = false;
+let token = localStorage.getItem("token"), act = null, left = 0, tick = null, secs = 0, busy = false, over = false;
 
 function show(id){ document.querySelectorAll(".screen").forEach(s=>s.classList.toggle("on", s.id===id)); }
 function add(cls, text, title){
@@ -127,29 +117,34 @@ async function api(path, opts={}){
   return r;
 }
 const errText = e => ({ "rate limit":"Лимит сообщений на час исчерпан.", "message rejected":"Сообщение отклонено.",
-  "daily budget reached":"Сервер на сегодня исчерпал лимит. Загляни завтра.", "message limit":"Реплики закончились. Выбери службу." }[e.message] || "Ошибка: " + e.message);
+  "daily budget reached":"Сервер на сегодня исчерпал лимит. Загляни завтра.", "message limit":"Реплики закончились. Выбери действие." }[e.message] || "Ошибка: " + e.message);
 
 async function startCall(retry=true){
-  over = false; $("log").innerHTML = ""; $("tools").innerHTML = "";
   if (!token){ token = (await (await api("/session",{method:"POST"})).json()).token; localStorage.setItem("token", token); }
   let d;
   try { d = await (await api("/call/start/"+CASE,{method:"POST"})).json(); }
-  catch(e){ if(!retry){ add("err", errText(e)); show("game"); return; } token = null; localStorage.removeItem("token"); return startCall(false); }
-  left = d.max_messages; $("who").textContent = d.caller_name; updSub();
-  add("caller", d.first_line);
-  d.lookup_keys.forEach(k=>{
+  catch(e){ if(!retry){ show("start"); return; } token = null; localStorage.removeItem("token"); return startCall(false); }
+  beginAct(d.act); show("game");
+}
+function beginAct(a){
+  act = a; over = false; left = a.max; $("log").innerHTML = ""; $("tools").innerHTML = "";
+  $("who").textContent = a.hero; updSub();
+  add("note", a.narration, a.place); add("caller", a.first_line);
+  a.lookup_keys.forEach(k=>{
     const b = document.createElement("button"); b.className="chip"; b.textContent = LABELS[k]||k;
     b.onclick = async()=>{ b.disabled=true;
       try{ const r = await (await api(`/call/${CASE}/lookup/${k}`)).json(); add("note", r.value, LABELS[k]||k); }
       catch(e){ add("err", errText(e)); } };
     $("tools").append(b);
   });
-  secs = CALL_SECONDS; paint(); clearInterval(tick);
-  tick = setInterval(()=>{ if(--secs<=0){ secs=0; paint(); resolve("DROP"); } else paint(); }, 1000);
-  setBusy(false); show("game");
+  $("actions").innerHTML = "";
+  a.buttons.forEach(([id,label])=>{ const b = document.createElement("button"); b.textContent = label; b.onclick = ()=>advance(id); $("actions").append(b); });
+  secs = a.seconds; paint(); clearInterval(tick);
+  tick = setInterval(()=>{ if(--secs<=0){ secs=0; paint(); advance("TIMEOUT"); } else paint(); }, 1000);
+  setBusy(false);
 }
 function paint(){ $("timer").textContent = Math.floor(secs/60)+":"+String(secs%60).padStart(2,"0"); $("timer").classList.toggle("low", secs<=30); }
-function updSub(){ $("sub").textContent = "Реплик осталось: " + left; }
+function updSub(){ $("sub").textContent = act.npc + " · реплик: " + left; }
 function setBusy(v){ busy=v; $("send").disabled = v || left<=0; $("inp").disabled = v || left<=0; }
 
 async function ask(){
@@ -173,26 +168,24 @@ async function ask(){
       $("log").scrollTop = 1e9;
     }
   }catch(e){ bubble.remove(); add("err", errText(e)); }
-  setBusy(false); if (!left) add("err","Реплики закончились. Выбери службу.");
+  setBusy(false); if (!left) add("err","Реплики закончились. Выбери действие.");
 }
 
-async function resolve(service){
+async function advance(choice){
   if (over) return; over = true; clearInterval(tick);
-  document.querySelectorAll("#actions button").forEach(b=>b.disabled=true);
   try{
-    const r = await (await api(`/call/${CASE}/resolve`,{method:"POST", body:JSON.stringify({service})})).json();
-    $("verdict").textContent = r.success ? "Вызов обработан верно" : "Ошибка диспетчера";
-    $("verdict").className = r.success ? "ok" : "bad";
-    $("news").textContent = r.news;
-    $("truth").textContent = "Что было на самом деле: " + r.truth;
+    const r = await (await api(`/call/${CASE}/advance`,{method:"POST", body:JSON.stringify({choice})})).json();
+    if (r.act){ beginAct(r.act); return; }
+    const f = r.final;
+    $("verdict").textContent = f.success ? "Всё сложилось" : "Могло быть лучше";
+    $("verdict").className = f.success ? "ok" : "bad";
+    $("news").textContent = f.news; $("truth").textContent = "Что было на самом деле: " + f.truth;
     show("result");
-  }catch(e){ add("err", errText(e)); }
-  document.querySelectorAll("#actions button").forEach(b=>b.disabled=false);
+  }catch(e){ over = false; add("err", errText(e)); }
 }
 
-$("go").onclick = startCall; $("again").onclick = startCall;
+$("go").onclick = ()=>startCall(); $("again").onclick = ()=>startCall();
 $("send").onclick = ask; $("inp").addEventListener("keydown", e=>{ if(e.key==="Enter") ask(); });
-document.querySelectorAll("#actions button").forEach(b=>b.onclick = ()=>resolve(b.dataset.s));
 </script>
 </body>
 </html>
